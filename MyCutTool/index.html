@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>切图工具 Pro (支持放大)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 800px; margin: 20px auto; padding: 20px; background-color: #f0f2f5; }
+        .container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+        h1 { text-align: center; color: #333; margin-bottom: 30px; }
+        
+        .control-panel { 
+            background: #eef2f3; 
+            padding: 25px; 
+            border-radius: 10px; 
+            display: grid; 
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); 
+            gap: 20px; 
+            align-items: end;
+        }
+        
+        .input-group { display: flex; flex-direction: column; gap: 8px; }
+        .input-group label { font-size: 14px; color: #666; font-weight: bold; }
+        .input-group input { padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 16px; }
+        
+        /* 重点突出的放大功能 */
+        .highlight-input input { border: 2px solid #007bff; color: #007bff; font-weight: bold; }
+
+        button { 
+            grid-column: 1 / -1; 
+            background-color: #007bff; 
+            color: white; 
+            border: none; 
+            padding: 12px; 
+            border-radius: 6px; 
+            font-size: 18px; 
+            cursor: pointer; 
+            transition: 0.2s; 
+            margin-top: 10px;
+        }
+        button:hover { background-color: #0056b3; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+
+        #preview-area { margin-top: 30px; text-align: center; min-height: 200px; border: 2px dashed #e0e0e0; border-radius: 8px; padding: 20px; display: flex; align-items: center; justify-content: center;}
+        #source-image { max-width: 100%; max-height: 400px; display: none; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+        .loading { display: none; color: #007bff; font-weight: bold; margin-top: 15px; text-align: center;}
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>✂️ 图片切分 + 放大增强版</h1>
+    
+    <div class="control-panel">
+        <div class="input-group" style="grid-column: 1 / -1;">
+            <label>1. 选择图片</label>
+            <input type="file" id="fileInput" accept="image/*">
+        </div>
+        
+        <div class="input-group">
+            <label>横向切几份</label>
+            <input type="number" id="rows" value="3" min="1">
+        </div>
+        
+        <div class="input-group">
+            <label>竖向切几份</label>
+            <input type="number" id="cols" value="3" min="1">
+        </div>
+
+        <div class="input-group highlight-input">
+            <label>🔥 放大倍数 (清晰度关键)</label>
+            <input type="number" id="scale" value="1" min="1" max="10" step="0.5">
+        </div>
+
+        <button id="cutBtn" disabled>开始处理并下载 ZIP</button>
+    </div>
+
+    <div class="loading" id="loadingMsg">
+        ⏳ 正在切图并放大像素，请稍候...<br>
+        <small>(图片越大、倍数越高，处理越慢)</small>
+    </div>
+
+    <div id="preview-area">
+        <span id="placeholder" style="color:#aaa">预览区域</span>
+        <img id="source-image">
+    </div>
+</div>
+
+<script>
+    const fileInput = document.getElementById('fileInput');
+    const cutBtn = document.getElementById('cutBtn');
+    const sourceImage = document.getElementById('source-image');
+    const placeholder = document.getElementById('placeholder');
+    const loadingMsg = document.getElementById('loadingMsg');
+    
+    let originalImage = new Image();
+
+    // 1. 加载图片
+    fileInput.addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = function(event) {
+            originalImage.onload = function() {
+                sourceImage.src = event.target.result;
+                sourceImage.style.display = 'block';
+                placeholder.style.display = 'none';
+                cutBtn.disabled = false;
+            };
+            originalImage.src = event.target.result;
+        };
+        reader.readAsDataURL(file);
+    });
+
+    // 2. 核心处理
+    cutBtn.addEventListener('click', async function() {
+        if (!originalImage.src) return alert('请先上传图片');
+
+        // 获取参数
+        const rows = parseInt(document.getElementById('rows').value);
+        const cols = parseInt(document.getElementById('cols').value);
+        const scale = parseFloat(document.getElementById('scale').value) || 1; // 获取放大倍数
+
+        loadingMsg.style.display = 'block';
+        cutBtn.disabled = true;
+
+        // 给浏览器一点喘息时间渲染UI
+        await new Promise(r => setTimeout(r, 100));
+
+        try {
+            const zip = new JSZip();
+            const folder = zip.folder("cut_images");
+
+            const imgWidth = originalImage.width;
+            const imgHeight = originalImage.height;
+            
+            // 计算每一块在“原图”上的大小
+            const pieceWidth = Math.floor(imgWidth / cols);
+            const pieceHeight = Math.floor(imgHeight / rows);
+
+            // 计算每一块“输出”的大小 (乘以放大倍数)
+            const outputWidth = Math.floor(pieceWidth * scale);
+            const outputHeight = Math.floor(pieceHeight * scale);
+
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const canvas = document.createElement('canvas');
+                    
+                    // 关键点：画布的大小设置为“放大后”的大小
+                    canvas.width = outputWidth;
+                    canvas.height = outputHeight;
+                    
+                    const ctx = canvas.getContext('2d');
+                    
+                    // 开启高质量平滑处理（防止锯齿）
+                    ctx.imageSmoothingEnabled = true;
+                    ctx.imageSmoothingQuality = 'high';
+
+                    // drawImage(原图, 切割X, 切割Y, 切割宽, 切割高,  放置X, 放置Y, 放置宽(放大), 放置高(放大))
+                    ctx.drawImage(
+                        originalImage, 
+                        c * pieceWidth, r * pieceHeight, pieceWidth, pieceHeight, 
+                        0, 0, outputWidth, outputHeight 
+                    );
+
+                    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
+                    folder.file(`cut_${r+1}_${c+1}.jpg`, blob);
+                }
+            }
+
+            const content = await zip.generateAsync({type:"blob"});
+            saveAs(content, `切图_放大${scale}倍.zip`);
+
+        } catch (err) {
+            alert('出错了：' + err.message);
+            console.error(err);
+        } finally {
+            loadingMsg.style.display = 'none';
+            cutBtn.disabled = false;
+        }
+    });
+</script>
+
+</body>
+</html>
